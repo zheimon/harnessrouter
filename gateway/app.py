@@ -68,6 +68,7 @@ import call_shell            # run_command in a voice call: one shell command in
 from mcp_control import MCPRegistry
 from mcp_dispatch import dispatch as dispatch_public_mcp
 import mcp_harnesses         # the public MCP endpoint's harness tools
+import mcp_tasks             # the public MCP endpoint's task tools
 from public_artifacts import public_artifact_headers
 import browser_plane         # the browser surface: a cloud browser over CDP behind the browser plug
 import sql_plane             # the read-only SQL data plane (gate, row cap, introspection)
@@ -15766,7 +15767,7 @@ async def _turn_stamp_back(sid: str, resp_id: str) -> None:
 
 @app.post("/v1/responses")
 async def create_response(body: CreateResponseBody, request: Request):
-    principal = await _principal(request)
+    principal = await _response_caller(request)
     org, member = principal.get("org", ""), principal.get("member", "")
     if not org:
         raise HTTPException(400, "no org resolved for this principal")
@@ -16674,9 +16675,16 @@ async def harness_events(harness_id: str, request: Request):
 _RESPONSE_UNREADABLE = "This response could not be read just now. Try again in a moment."
 
 
+async def _response_caller(request: Request) -> dict:
+    """The caller public_mcp signed in, when one of its tools calls the route; else the route's own sign-in, which has
+    to stay _principal: _pub_principal answers 401 to an internal call without an organization, where this route says 404."""
+    state = getattr(request, "state", None)
+    return getattr(state, "hr_principal", None) or await _principal(request)
+
+
 @app.get("/v1/responses/{response_id}")
 async def get_response(response_id: str, request: Request):
-    principal = await _principal(request)
+    principal = await _response_caller(request)
     # strict: this route is the ONLY completion signal a background poller has (see
     # `_reconcile_response`), so a record the store could not read must never be answered
     # response_not_found — a permanent answer to a transient failure. 503 says "ask again";
@@ -17315,7 +17323,7 @@ async def cancel_response(response_id: str, request: Request):
     statuses that are never stored and never touched the runner), this is a real
     monotonic cancellation that propagates to the sandbox — and it enforces
     object-level ownership so one org can't cancel another's response (LIVE-B)."""
-    principal = await _principal(request)
+    principal = await _response_caller(request)
     org = principal.get("org", "")
     rec = await _resp_get(response_id)
     if not rec:
@@ -32604,6 +32612,8 @@ async def delete_harness_public(hid: str, request: Request) -> dict:
 mcp_harnesses.register(_PUBLIC_MCP, listed=_harnesses_seen_by, one=_mcp_harness_get, models=_mcp_harness_models,
                        body_model=HarnessBody, create=create_harness_public, update=update_harness_public,
                        delete=delete_harness_public)
+mcp_tasks.register(_PUBLIC_MCP, read=get_response, cancel=cancel_response, run=create_response,
+                   body_model=CreateResponseBody)
 
 
 # ── voice calls on a Realtime setup ─────────────────────────────────────────────────────────────────

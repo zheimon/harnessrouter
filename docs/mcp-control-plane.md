@@ -142,6 +142,58 @@ Unexpected handler failures use JSON-RPC error `-32603`.
 
 `harness_list` is not paged, as its route is not.
 
+## Task tools
+
+A task is named by the id of its response, as REST answers it. `gateway/mcp_tasks.py` defines the tools, and each runs its
+REST route's own function, so a key starts, reads and cancels the tasks it could over REST.
+
+| Tool | Input | REST route |
+|---|---|---|
+| `task_run` | `harness_id`, `input` | `POST /v1/responses`, in the background |
+| `task_get` | `response_id` | `GET /v1/responses/{response_id}` |
+| `task_cancel` | `response_id` | `POST /v1/responses/{response_id}/cancel` |
+
+Each answers `response_id`, `session_id` and `status`, and nothing else of the response. Errors are as for the harness
+tools: a task that is unknown or out of the key's reach gives the same `response_not_found`.
+
+### Starting a task
+
+```json
+{
+  "name": "task_run",
+  "arguments": {"harness_id": "chrn_08dae611630d467ab3e67ed792570ae5", "input": "Summarise README.md in three bullets."}
+}
+```
+
+`harness_id` is a configured harness, as `harness_list` gives it, and `input` is text, passed on as written. The tool takes
+less than the REST route does, and refuses any other argument: no model, files, metadata, session or previous response.
+
+The answer comes once the task is accepted, normally with status `in_progress`. Poll `task_get` with its `response_id`
+until the status is another one: `completed`, `failed`, `incomplete` or `cancelled`. A task that was accepted can still
+fail, for example when its provider refuses it.
+
+**Sessions.** Every task started here has a new session, with its own conversation and working directory, so independent
+jobs belong in separate `task_run` calls.
+
+**Retries.** Without an `Idempotency-Key` header, repeating a request can start another task. An identical retry with
+the same key can wait until the first task finishes. Use `task_get` to follow a running task.
+
+**Refusals.** A harness that is unknown, deleted or out of the key's reach gives `harness_not_found`. Other refusals give
+REST's `type` and `code` where there is one, with a general message, since REST's can quote the harness's configuration.
+A refused call starts nothing. After `unavailable`, try again, with the same `Idempotency-Key` if one was sent.
+
+### Cancelling a task
+
+A cancellation request identifies a task by its response ID. Cancelling a finished task leaves it unchanged.
+A task waiting for an answer stays `incomplete`, and its question can still be answered.
+
+- The answer can say `in_progress`, or say `cancelled` while the runner is still stopping.
+- The runner is told at once when the task is known to be the one its session runs. Otherwise the task's own loop sees
+  the cancel, which it looks for every tenth poll interval, about 12 seconds by default.
+- A task that ends at the same moment can still end `completed`, also after an answer that said `cancelled`.
+
+`task_get` says how the task ended.
+
 ## Current scope
 
 Further tools will cover tasks, sessions and files (#916), capabilities (#917) and memory (#918). The
